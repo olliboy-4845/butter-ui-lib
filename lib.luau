@@ -875,9 +875,11 @@ function UILib:CreateWindow(windowTitle)
     local function refreshTabs()
         for _, t in ipairs(WindowObj.Tabs) do
             local sel = (t == selectedTab)
-            t.Button.BackgroundColor3 = sel and Colors.Accent or Colors.ElementBg
-            t.Button.TextColor3 = sel and Colors.Text or Colors.TextMuted
-            t.Stroke.Color = sel and Colors.Accent or Colors.Outline
+            tween(t.Button, {
+                BackgroundColor3 = sel and Colors.Accent or Colors.ElementBg,
+                TextColor3 = sel and Colors.Text or Colors.TextMuted,
+            }, 0.18):Play()
+            tween(t.Stroke, {Color = sel and Colors.Accent or Colors.Outline}, 0.18):Play()
         end
     end
     table.insert(refreshers, refreshTabs)
@@ -993,7 +995,7 @@ function UILib:CreateWindow(windowTitle)
             function handle.Set(v, silent)
                 handle.value = math.clamp(v or 0, 0, 100)
                 if apply then apply() end
-                if not silent and callback then callback(handle.value) end
+                if not silent and not destroyed and callback then callback(handle.value) end
             end
             function handle.Get() return handle.value end
             handle.Set = method(handle, handle.Set)
@@ -1151,13 +1153,27 @@ function UILib:CreateWindow(windowTitle)
                 ks.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
                 ks.Color = Color3.new(1, 1, 1); ks.Thickness = 1.5; ks.Transparency = 0.3; ks.Parent = knob
 
+                local targetR, shownR = 0, nil
                 apply = function()
-                    local r = (max == min) and 0 or math.clamp((handle.value - min) / (max - min), 0, 1)
-                    fill.Size = UDim2.new(r, 0, 1, 0)
-                    knob.Position = UDim2.new(r, 0, 0.5, 0)
+                    targetR = (max == min) and 0 or math.clamp((handle.value - min) / (max - min), 0, 1)
                     valLbl.Text = fmt(handle.value)
+                    if shownR == nil then
+                        shownR = targetR
+                        fill.Size = UDim2.new(shownR, 0, 1, 0)
+                        knob.Position = UDim2.new(shownR, 0, 0.5, 0)
+                    end
                 end
                 apply()
+                give(RunService.RenderStepped:Connect(function(dt)
+                    if shownR == nil or shownR == targetR then return end
+                    if math.abs(targetR - shownR) < 0.001 then
+                        shownR = targetR
+                    else
+                        shownR = shownR + (targetR - shownR) * (1 - math.exp(-dt * 22))
+                    end
+                    fill.Size = UDim2.new(shownR, 0, 1, 0)
+                    knob.Position = UDim2.new(shownR, 0, 0.5, 0)
+                end))
 
                 local hitbox = new("TextButton", {
                     Size = UDim2.new(1, -20, 0, 28), Position = UDim2.new(0, 10, 0, 24),
@@ -1180,6 +1196,7 @@ function UILib:CreateWindow(windowTitle)
                     if isPress(input) then
                         closeFloaters()
                         sliding = true
+                        tween(knob, {Size = UDim2.new(0, 20, 0, 20)}, 0.12):Play()
                         update(input)
                     end
                 end)
@@ -1189,6 +1206,7 @@ function UILib:CreateWindow(windowTitle)
                 give(UIS.InputEnded:Connect(function(input)
                     if sliding and isPress(input) then
                         sliding = false
+                        tween(knob, {Size = UDim2.new(0, 16, 0, 16)}, 0.12):Play()
                         if opts.commitOnly then pcall(callback, handle.value) end
                     end
                 end))
@@ -1635,12 +1653,19 @@ function UILib:CreateWindow(windowTitle)
                     local abs, psz = preview.AbsolutePosition, preview.AbsoluteSize
                     local vp = workspace.CurrentCamera.ViewportSize
                     local w, h = 250, 150
-                    local x = abs.X + psz.X - w
-                    local y = abs.Y + psz.Y + 6
-                    if y + h > vp.Y then y = abs.Y - h - 6 end
-                    x = math.clamp(x, 4, math.max(4, vp.X - w - 4))
+                    local x = abs.X - w - 10                 -- left of the swatch
+                    local y = abs.Y + psz.Y / 2 - h / 2
+                    if x < 4 then
+                        x = abs.X + psz.X + 10               -- right of the swatch
+                        if x + w > vp.X - 4 then             -- no room: above/below
+                            x = math.clamp(abs.X + psz.X - w, 4, math.max(4, vp.X - w - 4))
+                            y = abs.Y + psz.Y + 6
+                            if y + h > vp.Y - 4 then y = abs.Y - h - 6 end
+                        end
+                    end
                     y = math.clamp(y, 4, math.max(4, vp.Y - h - 4))
-                    overlay.Position = UDim2.new(0, x, 0, y)
+                    overlay.Position = UDim2.new(0, x + 12, 0, y)
+                    tween(overlay, {Position = UDim2.new(0, x, 0, y)}, 0.18, Enum.EasingStyle.Quint):Play()
                 end
                 preview.MouseButton1Click:Connect(function()
                     if overlay.Visible then
@@ -1654,7 +1679,9 @@ function UILib:CreateWindow(windowTitle)
 
                 -- click outside closes (ignores the preview button itself)
                 give(UIS.InputBegan:Connect(function(input)
-                    if not overlay.Visible or not isPress(input) then return end
+                    if not overlay.Visible then return end
+                    if input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.Return then hide() return end
+                    if not isPress(input) then return end
                     local p = Vector2.new(input.Position.X, input.Position.Y)
                     local function inside(g)
                         local a, s2 = g.AbsolutePosition, g.AbsoluteSize
@@ -1699,14 +1726,9 @@ function UILib:CreateWindow(windowTitle)
                 local il = new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, inner)
 
                 local function resize()
-                    if section.expanded then
-                        local h = il.AbsoluteContentSize.Y
-                        container.Size = UDim2.new(1, -4, 0, 44 + h)
-                        inner.Size = UDim2.new(1, -8, 0, h)
-                    else
-                        container.Size = UDim2.new(1, -4, 0, 34)
-                        inner.Size = UDim2.new(1, -8, 0, 0)
-                    end
+                    local h = section.expanded and il.AbsoluteContentSize.Y or 0
+                    tween(container, {Size = UDim2.new(1, -4, 0, section.expanded and 44 + h or 34)}, 0.28, Enum.EasingStyle.Quint):Play()
+                    tween(inner, {Size = UDim2.new(1, -8, 0, h)}, 0.28, Enum.EasingStyle.Quint):Play()
                 end
                 il:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(resize)
                 hdr.MouseButton1Click:Connect(function()
@@ -1732,8 +1754,10 @@ function UILib:CreateWindow(windowTitle)
                 for name, p in pairs(pages) do
                     local on = (name == activeName)
                     p.frame.Visible = on
-                    p.btn.BackgroundColor3 = on and Colors.Accent or Colors.Background
-                    p.btn.TextColor3 = on and Colors.Text or Colors.TextMuted
+                    tween(p.btn, {
+                        BackgroundColor3 = on and Colors.Accent or Colors.Background,
+                        TextColor3 = on and Colors.Text or Colors.TextMuted,
+                    }, 0.18):Play()
                 end
             end
 
@@ -1912,6 +1936,17 @@ function UILib:CreateWindow(windowTitle)
     -- ============================================================
     -- DESTROY: disable toggles, disconnect everything, clear registries
     -- ============================================================
+    local threads, closeCallbacks = {}, {}
+    -- run loops through these so they die with the window
+    function WindowObj:Spawn(fn, ...)
+        local th = task.spawn(fn, ...)
+        table.insert(threads, th)
+        return th
+    end
+    function WindowObj:Connect(signal, fn) return give(signal:Connect(fn)) end
+    function WindowObj:OnClose(fn) table.insert(closeCallbacks, fn) end
+    function WindowObj:IsAlive() return not destroyed end
+
     function WindowObj:Destroy(instant)
         if destroyed then return end
         destroyed = true
@@ -1921,6 +1956,10 @@ function UILib:CreateWindow(windowTitle)
         for _, h in ipairs(toggles) do
             if h.state then pcall(h.Set, false) end
         end
+
+        for _, fn in ipairs(closeCallbacks) do pcall(fn) end
+        for _, th in ipairs(threads) do pcall(task.cancel, th) end
+        table.clear(threads); table.clear(closeCallbacks)
 
         -- 2) stop all input handling
         dragging, resizing = false, nil
